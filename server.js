@@ -1,22 +1,14 @@
 const express = require("express");
-const cors = require("cors");
-
-const doctorRoutes = require("./routes/doctorRoutes");
-const appointmentRoutes = require("./routes/appointmentRoutes");
-
 const app = express();
 
-app.use(cors());
 app.use(express.json());
 
-app.use("/api/doctors", doctorRoutes);
-app.use("/api/appointments", appointmentRoutes);
+const bookingRoutes = require("./routes/bookingRoutes");
+const patientRoutes = require("./routes/patientRoutes");
 
-app.get("/", (req, res) => {
-  res.send("API is running...");
-});
+app.use("/api", bookingRoutes);
+app.use("/api", patientRoutes);
 
-const PORT = 5000;
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+app.listen(3000, () => {
+  console.log("Server running on port 3000");
 });

@@ -1,7 +1,8 @@
-const doctors = [];
-const appointments = [];
+let patients = [
+  { id: "P1", name: "John" },
+  { id: "P2", name: "Alice" }
+];
 
-module.exports = {
-  doctors,
-  appointments
-};
+let bookings = [];
+
+module.exports = { patients, bookings };
