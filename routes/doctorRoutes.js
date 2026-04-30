@@ -1,11 +1,12 @@
 const express = require("express");
 const router = express.Router();
+
 const {
-  createDoctor,
-  getDoctor
+  getSlots,
+  getNextAvailable
 } = require("../controllers/doctorController");
 
-router.post("/", createDoctor);
-router.get("/:id", getDoctor);
+router.get("/:id/slots", getSlots);
+router.get("/:id/next-available", getNextAvailable);
 
 module.exports = router;
