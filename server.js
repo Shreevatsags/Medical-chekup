@@ -51,7 +51,7 @@ function isClinicHoliday(date) {
 
 function getBookedSlots(doctorId, date) {
   return appointments
-    .filter(a => a.doctorId === doctorId && a.date === date)
+    .filter(a => a.doctorId === doctorId && a.date === date && a.status === "booked")
     .map(a => a.slot);
 }
 
@@ -79,7 +79,8 @@ function applyTimeBlocks(doctorId, date, slots) {
   });
 }
 
-/* 🔥 FIXED FUNCTION */
+/* ---------------- NEXT AVAILABLE ---------------- */
+
 function findNextAvailable(doctorId, startDate) {
   let date = moment(startDate);
 
@@ -99,10 +100,7 @@ function findNextAvailable(doctorId, startDate) {
     let available = slots.filter(s => !booked.includes(s));
 
     if (available.length > 0) {
-      return {
-        date: d,
-        slots: available   // ✅ ALL slots
-      };
+      return { date: d, slots: available };
     }
   }
 }
@@ -125,20 +123,28 @@ app.post("/api/doctor", (req, res) => {
     id: uuid(),
     name,
     department,
-    phone,
-    workingDays: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    phone
   };
 
   doctors.push(doctor);
   res.json(doctor);
 });
 
-/* ✅ Create Patient */
+/* ✅ Create Patient (unique phone) */
 app.post("/api/patient", (req, res) => {
   const { name, phone, age } = req.body;
 
   if (!name || !phone) {
     return res.status(400).json({ message: "Name & phone required" });
+  }
+
+  let existing = patients.find(p => p.phone === phone);
+
+  if (existing) {
+    return res.status(400).json({
+      message: "Patient already exists",
+      patientId: existing.id
+    });
   }
 
   const patient = {
@@ -154,13 +160,19 @@ app.post("/api/patient", (req, res) => {
 
 /* ✅ Doctor Leave */
 app.post("/api/doctor/leave", (req, res) => {
-  doctorLeaves.push(req.body);
-  res.json({ message: "Leave added" });
+  const { doctorId, date } = req.body;
+
+  doctorLeaves.push({ doctorId, date });
+
+  res.json({ message: "Doctor leave added" });
 });
 
 /* ✅ Clinic Holiday */
 app.post("/api/clinic/holiday", (req, res) => {
-  clinicHolidays.push(req.body.date);
+  const { date } = req.body;
+
+  clinicHolidays.push(date);
+
   res.json({ message: "Holiday added" });
 });
 
@@ -170,7 +182,7 @@ app.post("/api/doctor/block-time", (req, res) => {
   res.json({ message: "Time block added" });
 });
 
-/* ✅ Get Available Slots */
+/* ✅ Get Slots */
 app.get("/api/slots", (req, res) => {
   const { doctorId, date } = req.query;
 
@@ -182,16 +194,36 @@ app.get("/api/slots", (req, res) => {
     return res.json({ message: "Doctor not available" });
   }
 
-  let slots = generateSlots();
-  slots = applyTimeBlocks(doctorId, date, slots);
-
+  let slots = applyTimeBlocks(doctorId, date, generateSlots());
   let booked = getBookedSlots(doctorId, date);
+
   let available = slots.filter(s => !booked.includes(s));
 
   res.json(available);
 });
 
-/* ✅ Book Appointment */
+/* ✅ Cancel */
+app.post("/api/cancel", (req, res) => {
+  const { doctorId, patientId, date } = req.body;
+
+  let appt = appointments.find(
+    a =>
+      a.doctorId === doctorId &&
+      a.patientId === patientId &&
+      a.date === date &&
+      a.status === "booked"
+  );
+
+  if (!appt) {
+    return res.status(404).json({ message: "No active booking found" });
+  }
+
+  appt.status = "cancelled";
+
+  res.json({ message: "Appointment cancelled" });
+});
+
+/* ✅ Book */
 app.post("/api/book", (req, res) => {
   const { doctorId, patientId, date, slot, reason } = req.body;
 
@@ -199,121 +231,63 @@ app.post("/api/book", (req, res) => {
     return res.status(400).json({ message: "Reason required" });
   }
 
-  // 🚫 Doctor unavailable
+  const doctor = doctors.find(d => d.id === doctorId);
+  const patient = patients.find(p => p.id === patientId);
+
+  if (!doctor || !patient) {
+    return res.status(404).json({ message: "Doctor or Patient not found" });
+  }
+
   if (
     isSunday(date) ||
     isDoctorOnLeave(doctorId, date) ||
     isClinicHoliday(date)
   ) {
-    let next = findNextAvailable(doctorId, date);
-
     return res.json({
       message: "Doctor unavailable",
-      nextAvailable: {
-        date: next.date,
-        slots: next.slots
-      }
+      nextAvailable: findNextAvailable(doctorId, date)
     });
   }
 
-  // 🚫 One booking per day
   let already = appointments.find(
-  a => a.patientId === patientId && a.date === date
-);
-
-if (already) {
-
-  let validSlots = applyTimeBlocks(doctorId, date, generateSlots());
-  let bookedSlots = getBookedSlots(doctorId, date);
-
-  // ✅ CASE 1: Slot still valid (same day)
-  if (validSlots.includes(already.slot)) {
-    return res.json({
-      message: `You have already booked for ${already.slot} on ${date}`
-    });
-  }
-
-  // ❌ CASE 2: Slot invalid (doctor blocked time)
-  let availableSameDay = validSlots.filter(
-    s => !bookedSlots.includes(s)
+    a =>
+      a.patientId === patientId &&
+      a.date === date &&
+      a.status === "booked"
   );
 
-  // ✅ SAME DAY alternative exists
-  if (availableSameDay.length > 0) {
-
-  let next = findNextAvailable(doctorId, date);
-
-  return res.json({
-    message: `Your booked slot (${already.slot}) is no longer available.`,
-    
-    sameDayAvailability: {
-      date: date,
-      slots: availableSameDay
-    },
-
-    nextDayAvailability: {
-      date: next.date,
-      slots: next.slots
-    }
-  });
-}
-
-  // 🔁 NO SAME DAY → NEXT DAY
-  let next = findNextAvailable(doctorId, date);
-
-  return res.json({
-    message: `Your booked slot (${already.slot}) is no longer available. Next available slots are on another day.`,
-    nextAvailable: {
-      date: next.date,
-      slots: next.slots
-    }
-  });
-}
+  if (already) {
+    return res.status(400).json({
+      message: `You already have a booking (${already.slot}). Cancel it to book another.`
+    });
+  }
 
   let allSlots = applyTimeBlocks(doctorId, date, generateSlots());
   let bookedSlots = getBookedSlots(doctorId, date);
 
-  // 🔥 FULL DAY BOOKED
   if (bookedSlots.length >= allSlots.length) {
-    let next = findNextAvailable(doctorId, date);
-
     return res.json({
-      message: "All slots are booked",
-      nextAvailable: {
-        date: next.date,
-        slots: next.slots
-      }
+      message: "All slots booked",
+      nextAvailable: findNextAvailable(doctorId, date)
     });
   }
 
-  // 🚫 Slot invalid
   if (!allSlots.includes(slot)) {
-    let next = findNextAvailable(doctorId, date);
-
     return res.json({
-      message: "Slot not available",
-      nextAvailable: {
-        date: next.date,
-        slots: next.slots
-      }
+      message: "Invalid slot",
+      nextAvailable: findNextAvailable(doctorId, date)
     });
   }
 
-  // 🚫 Slot full
   if (bookedSlots.includes(slot)) {
-    let next = findNextAvailable(doctorId, date);
-
     return res.json({
       message: "Slot full",
-      nextAvailable: {
-        date: next.date,
-        slots: next.slots
-      }
+      nextAvailable: findNextAvailable(doctorId, date)
     });
   }
 
   let today = appointments.filter(
-    a => a.doctorId === doctorId && a.date === date
+    a => a.doctorId === doctorId && a.date === date && a.status === "booked"
   );
 
   let token = today.length + 1;
@@ -324,65 +298,22 @@ if (already) {
     date,
     slot,
     token,
-    reason
+    reason,
+    status: "booked"
   };
 
   appointments.push(appointment);
 
   res.json({
     message: "Booked",
-    appointment,
+    appointment: {
+      ...appointment,
+      doctorName: doctor.name,
+      department: doctor.department,
+      patientName: patient.name
+    },
     waitTime: `${calculateWaitTime(token)} mins`
   });
-});
-
-/* ✅ Queue */
-app.get("/api/queue", (req, res) => {
-  const { doctorId, date } = req.query;
-
-  let data = appointments
-    .filter(a => a.doctorId === doctorId && a.date === date)
-    .map(a => ({
-      token: a.token,
-      waitTime: calculateWaitTime(a.token)
-    }));
-
-  res.json(data);
-});
-
-/* ✅ View Appointments */
-app.get("/api/appointments", (req, res) => {
-  const result = appointments.map(a => {
-    const doctor = doctors.find(d => d.id === a.doctorId);
-    const patient = patients.find(p => p.id === a.patientId);
-
-    return {
-      ...a,
-      doctorName: doctor?.name,
-      department: doctor?.department,
-      patientName: patient?.name,
-      phone: patient?.phone
-    };
-  });
-
-  res.json(result);
-});
-
-/* ✅ Reschedule */
-app.post("/api/reschedule", (req, res) => {
-  const { doctorId, date } = req.body;
-
-  let affected = appointments.filter(
-    a => a.doctorId === doctorId && a.date === date
-  );
-
-  for (let a of affected) {
-    let next = findNextAvailable(doctorId, date);
-    a.date = next.date;
-    a.slot = next.slots[0]; // ✅ FIXED
-  }
-
-  res.json({ message: "Rescheduled", affected });
 });
 
 /* ---------------- START ---------------- */
