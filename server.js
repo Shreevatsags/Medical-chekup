@@ -113,7 +113,7 @@ function calculateWaitTime(token) {
 
 /* ✅ Create Doctor */
 app.post("/api/doctor", (req, res) => {
-  const { name, department, phone } = req.body;
+  const { name, department, phone, address } = req.body;
 
   if (!name || !department || !phone) {
     return res.status(400).json({ message: "All fields required" });
@@ -123,14 +123,38 @@ app.post("/api/doctor", (req, res) => {
     id: uuid(),
     name,
     department,
-    phone
+    phone,
+    address: {
+      hospital: address?.hospital || "",
+      city: address?.city || "",
+      pincode: address?.pincode || ""
+    }
   };
 
   doctors.push(doctor);
   res.json(doctor);
 });
 
-/* ✅ Create Patient (unique phone) */
+/* ✅ Update Doctor Address */
+app.post("/api/doctor/address", (req, res) => {
+  const { doctorId, address } = req.body;
+
+  const doctor = doctors.find(d => d.id === doctorId);
+
+  if (!doctor) {
+    return res.status(404).json({ message: "Doctor not found" });
+  }
+
+  doctor.address = {
+    hospital: address?.hospital || "",
+    city: address?.city || "",
+    pincode: address?.pincode || ""
+  };
+
+  res.json({ message: "Address updated", doctor });
+});
+
+/* ✅ Create Patient */
 app.post("/api/patient", (req, res) => {
   const { name, phone, age } = req.body;
 
@@ -147,12 +171,7 @@ app.post("/api/patient", (req, res) => {
     });
   }
 
-  const patient = {
-    id: uuid(),
-    name,
-    phone,
-    age
-  };
+  const patient = { id: uuid(), name, phone, age };
 
   patients.push(patient);
   res.json(patient);
@@ -160,19 +179,13 @@ app.post("/api/patient", (req, res) => {
 
 /* ✅ Doctor Leave */
 app.post("/api/doctor/leave", (req, res) => {
-  const { doctorId, date } = req.body;
-
-  doctorLeaves.push({ doctorId, date });
-
+  doctorLeaves.push(req.body);
   res.json({ message: "Doctor leave added" });
 });
 
 /* ✅ Clinic Holiday */
 app.post("/api/clinic/holiday", (req, res) => {
-  const { date } = req.body;
-
-  clinicHolidays.push(date);
-
+  clinicHolidays.push(req.body.date);
   res.json({ message: "Holiday added" });
 });
 
@@ -238,6 +251,17 @@ app.post("/api/book", (req, res) => {
     return res.status(404).json({ message: "Doctor or Patient not found" });
   }
 
+  // 🔥 7-day restriction
+  let today = moment().startOf("day");
+  let selected = moment(date);
+
+  if (selected.diff(today, "days") > 7) {
+    return res.status(400).json({
+      message: "Slots are only available within the next 7 days"
+    });
+  }
+
+  // 🚫 doctor unavailable
   if (
     isSunday(date) ||
     isDoctorOnLeave(doctorId, date) ||
@@ -257,8 +281,45 @@ app.post("/api/book", (req, res) => {
   );
 
   if (already) {
-    return res.status(400).json({
-      message: `You already have a booking (${already.slot}). Cancel it to book another.`
+    let validSlots = applyTimeBlocks(doctorId, date, generateSlots());
+    let bookedSlots = getBookedSlots(doctorId, date);
+
+    // ✅ slot still valid
+    if (validSlots.includes(already.slot)) {
+      return res.status(400).json({
+        success: false,
+        message: "You already have an active booking",
+        data: {
+          slot: already.slot,
+          date: already.date,
+          doctorId: already.doctorId
+        },
+        action: "Please cancel your existing appointment to book another slot"
+      });
+    }
+
+    // ❌ slot invalid → suggest new
+    let availableSameDay = validSlots.filter(
+      s => !bookedSlots.includes(s)
+    );
+
+    if (availableSameDay.length > 0) {
+      return res.json({
+        message: `Your booked slot (${already.slot}) is no longer available`,
+        action: "Cancel your slot and book another",
+        sameDayAvailability: {
+          date: date,
+          slots: availableSameDay
+        }
+      });
+    }
+
+    let next = findNextAvailable(doctorId, date);
+
+    return res.json({
+      message: `Your booked slot (${already.slot}) is no longer available`,
+      action: "Cancel and book next available",
+      nextAvailable: next
     });
   }
 
@@ -286,11 +347,11 @@ app.post("/api/book", (req, res) => {
     });
   }
 
-  let today = appointments.filter(
+  let todayAppointments = appointments.filter(
     a => a.doctorId === doctorId && a.date === date && a.status === "booked"
   );
 
-  let token = today.length + 1;
+  let token = todayAppointments.length + 1;
 
   const appointment = {
     doctorId,
@@ -310,6 +371,7 @@ app.post("/api/book", (req, res) => {
       ...appointment,
       doctorName: doctor.name,
       department: doctor.department,
+      doctorAddress: doctor.address,
       patientName: patient.name
     },
     waitTime: `${calculateWaitTime(token)} mins`
